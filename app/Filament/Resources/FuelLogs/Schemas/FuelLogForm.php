@@ -46,6 +46,7 @@ class FuelLogForm
                             ->maxLength(255),
 
                         VehicleSelect::make()
+                            ->required()
                             ->afterStateUpdated(function (Get $get, Set $set, ?int $state) {
                                 $vehicle = $state ? Vehicle::find($state) : null;
                                 $set('plate_number_display', $vehicle?->plate_number);
