@@ -48,6 +48,13 @@ class Payroll extends Model
         ];
     }
 
+    protected static function booted(): void
+    {
+        // Deleting a payroll also deletes its cash advance payments and
+        // releases its incentives, so an approved or paid one must stay.
+        static::deleting(fn (Payroll $payroll): ?bool => $payroll->canBeDeleted() ? null : false);
+    }
+
     /**
      * @return HasMany<PayrollItem, $this>
      */
@@ -111,6 +118,29 @@ class Payroll extends Model
     public function canBeCancelled(): bool
     {
         return in_array($this->status, [PayrollStatus::Draft, PayrollStatus::Approved]);
+    }
+
+    /**
+     * Check if payroll can be deleted.
+     */
+    public function canBeDeleted(): bool
+    {
+        return in_array($this->status, [PayrollStatus::Draft, PayrollStatus::Cancelled]);
+    }
+
+    /**
+     * Find a payroll of the same type, not cancelled, that shares at least
+     * one day with the given period.
+     */
+    public static function findOverlapping(PayPeriodType $type, string $start, string $end, ?int $ignoreId = null): ?self
+    {
+        return static::query()
+            ->where('pay_period_type', $type)
+            ->where('status', '!=', PayrollStatus::Cancelled)
+            ->whereDate('pay_period_start', '<=', $end)
+            ->whereDate('pay_period_end', '>=', $start)
+            ->when($ignoreId, fn ($query) => $query->whereKeyNot($ignoreId))
+            ->first();
     }
 
     /**

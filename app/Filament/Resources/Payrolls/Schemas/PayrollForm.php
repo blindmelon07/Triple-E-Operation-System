@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Payrolls\Schemas;
 
 use App\Enums\PayPeriodType;
+use App\Models\Payroll;
 use Carbon\Carbon;
 use Closure;
 use Filament\Forms\Components\DatePicker;
@@ -74,7 +75,7 @@ class PayrollForm
                             ->label('Period End')
                             ->required()
                             ->afterOrEqual('pay_period_start')
-                            ->rule(fn (Get $get) => function (string $attribute, $value, Closure $fail) use ($get) {
+                            ->rule(fn (Get $get, ?Payroll $record) => function (string $attribute, $value, Closure $fail) use ($get, $record) {
                                 $type = PayPeriodType::tryFrom((string) $get('pay_period_type'));
                                 $start = $get('pay_period_start');
 
@@ -86,6 +87,19 @@ class PayrollForm
 
                                 if ($days > $type->maxDays()) {
                                     $fail("A {$type->getLabel()} payroll can cover at most {$type->maxDays()} day(s) — this range is {$days} days. Split it into separate cut-offs.");
+
+                                    return;
+                                }
+
+                                $existing = Payroll::findOverlapping(
+                                    $type,
+                                    Carbon::parse($start)->toDateString(),
+                                    Carbon::parse($value)->toDateString(),
+                                    $record?->getKey(),
+                                );
+
+                                if ($existing) {
+                                    $fail("{$existing->payroll_number} ({$existing->status->getLabel()}) already covers {$existing->pay_period_start->format('M d')} – {$existing->pay_period_end->format('M d, Y')} for this pay period type. Use that payroll, or cancel it first if it has not been paid.");
                                 }
                             }),
                     ])

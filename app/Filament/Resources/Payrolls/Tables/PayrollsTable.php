@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Payrolls\Tables;
 
 use App\Enums\PayPeriodType;
 use App\Enums\PayrollStatus;
+use App\Models\Payroll;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
@@ -90,6 +91,8 @@ class PayrollsTable
                 EditAction::make()
                     ->hidden(fn ($record) => $record->status !== PayrollStatus::Draft),
             ])
+            // Approved and paid payrolls can't be ticked, so can't be bulk deleted
+            ->checkIfRecordIsSelectableUsing(fn (Payroll $record): bool => $record->canBeDeleted())
             ->toolbarActions([
                 BulkActionGroup::make([
                     DeleteBulkAction::make(),

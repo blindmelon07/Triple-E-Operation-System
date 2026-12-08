@@ -81,8 +81,17 @@ class PayrollGenerator
         $periodStart = Carbon::parse($payroll->pay_period_start)->startOfDay();
         $periodEnd = Carbon::parse($payroll->pay_period_end)->startOfDay();
 
-        // Get all employees with matching pay period type
+        // Employees with a matching pay period type. Someone who has left
+        // (inactive) is only included if they worked during this period, so
+        // they still get their final pay but never an empty, negative item.
         $compensations = EmployeeCompensation::where('pay_period', $payroll->pay_period_type)
+            ->whereHas('employee', fn ($employee) => $employee
+                ->where(fn ($q) => $q
+                    ->where('is_active', true)
+                    ->orWhereHas('attendances', fn ($attendance) => $attendance
+                        ->whereDate('date', '>=', $periodStart)
+                        ->whereDate('date', '<=', $periodEnd)
+                        ->whereIn('status', [AttendanceStatus::Present, AttendanceStatus::Late, AttendanceStatus::HalfDay]))))
             ->with('employee')
             ->get();
 

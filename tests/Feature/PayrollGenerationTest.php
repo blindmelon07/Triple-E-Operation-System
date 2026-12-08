@@ -2,6 +2,7 @@
 
 use App\Filament\Resources\Payrolls\Pages\CreatePayroll;
 use App\Filament\Resources\Payrolls\Pages\EditPayroll;
+use App\Filament\Resources\Payrolls\Pages\ListPayrolls;
 use App\Filament\Resources\Payrolls\Pages\ViewPayroll;
 use App\Models\CashAdvance;
 use App\Models\CashAdvancePayment;
@@ -289,6 +290,66 @@ describe('Payroll generation (CreatePayroll::afterCreate)', function () {
             ->assertHasFormErrors(['pay_period_end']);
 
         expect(Payroll::count())->toBe(0);
+    });
+
+    it('leaves out inactive employees unless they worked during the period', function () {
+        $active = Employee::factory()->create();
+        $leftBefore = Employee::factory()->inactive()->create();
+        $leftDuring = Employee::factory()->inactive()->create();
+
+        foreach ([$active, $leftBefore, $leftDuring] as $employee) {
+            EmployeeCompensation::factory()->create(['employee_id' => $employee->id, 'pay_period' => 'semi_monthly']);
+        }
+
+        $leftBefore->attendances()->create(['date' => '2026-07-31', 'status' => 'present']);
+        $leftBefore->attendances()->create(['date' => '2026-08-03', 'status' => 'absent']);
+        // Last day of the period, to cover the boundary
+        $leftDuring->attendances()->create(['date' => '2026-08-15', 'status' => 'present']);
+
+        $payroll = Payroll::factory()->create([
+            'pay_period_start' => '2026-08-01', 'pay_period_end' => '2026-08-15',
+        ]);
+        (new PayrollGenerator)->generate($payroll);
+
+        expect($payroll->payrollItems()->pluck('employee_id')->all())
+            ->toEqualCanonicalizing([$active->id, $leftDuring->id]);
+    });
+
+    it('rejects a period that overlaps another payroll of the same type', function (string $start, string $end, string $type, string $status, bool $rejected) {
+        Payroll::factory()->create([
+            'pay_period_start' => '2026-08-01', 'pay_period_end' => '2026-08-15', 'status' => $status,
+        ]);
+
+        $page = Livewire::test(CreatePayroll::class)
+            ->fillForm(['pay_period_type' => $type, 'pay_period_start' => $start, 'pay_period_end' => $end])
+            ->call('create');
+
+        $rejected ? $page->assertHasFormErrors(['pay_period_end']) : $page->assertHasNoFormErrors();
+        expect(Payroll::count())->toBe($rejected ? 1 : 2);
+    })->with([
+        'same dates' => ['2026-08-01', '2026-08-15', 'semi_monthly', 'draft', true],
+        'same dates, already paid' => ['2026-08-01', '2026-08-15', 'semi_monthly', 'paid', true],
+        'one shared day' => ['2026-08-15', '2026-08-30', 'semi_monthly', 'approved', true],
+        'next cut-off' => ['2026-08-16', '2026-08-31', 'semi_monthly', 'paid', false],
+        'other is cancelled' => ['2026-08-01', '2026-08-15', 'semi_monthly', 'cancelled', false],
+        'different type' => ['2026-08-03', '2026-08-09', 'weekly', 'paid', false],
+    ]);
+
+    it('bulk deletes drafts but never approved or paid payrolls', function () {
+        foreach (['Delete:Payroll', 'DeleteAny:Payroll'] as $permission) {
+            Permission::firstOrCreate(['name' => $permission, 'guard_name' => 'web']);
+            $this->admin->givePermissionTo($permission);
+        }
+
+        $draft = Payroll::factory()->create();
+        $approved = Payroll::factory()->approved()->create();
+        $paid = Payroll::factory()->paid()->create();
+
+        Livewire::test(ListPayrolls::class)->callTableBulkAction('delete', [$draft, $approved, $paid]);
+
+        $this->assertModelMissing($draft);
+        $this->assertModelExists($approved);
+        $this->assertModelExists($paid);
     });
 
     it('lists active employees with attendance but no compensation', function () {

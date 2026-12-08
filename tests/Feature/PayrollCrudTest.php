@@ -62,6 +62,22 @@ describe('Payroll CRUD Operations', function () {
         $this->assertDatabaseMissing('payrolls', ['id' => $id]);
     });
 
+    it('cannot delete an approved or paid payroll', function () {
+        actingAs($this->user);
+
+        $approved = Payroll::factory()->approved()->create();
+        $paid = Payroll::factory()->paid()->create();
+        $cancelled = Payroll::factory()->create(['status' => 'cancelled']);
+
+        expect($approved->delete())->toBeFalse()
+            ->and($paid->delete())->toBeFalse()
+            ->and($cancelled->delete())->toBeTrue();
+
+        $this->assertModelExists($approved);
+        $this->assertModelExists($paid);
+        $this->assertModelMissing($cancelled);
+    });
+
     it('belongs to the user who generated it and the user who approved it', function () {
         actingAs($this->user);
 
