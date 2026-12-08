@@ -89,8 +89,7 @@ class MyAttendance extends Page implements HasForms, HasTable
         }
 
         $now = now()->timezone('Asia/Manila');
-        $lateThreshold = today()->timezone('Asia/Manila')->setHour(9)->setMinute(0);
-        $status = $now->greaterThan($lateThreshold)
+        $status = Attendance::isLate($now)
             ? AttendanceStatus::Late
             : AttendanceStatus::Present;
 

@@ -171,7 +171,7 @@ class PayrollGenerator
             foreach ($lateRecords as $record) {
                 if ($record->time_in) {
                     $timeIn = Carbon::parse($record->time_in);
-                    $threshold = Carbon::parse('09:00:00');
+                    $threshold = Carbon::parse(config('attendance.shift_start'));
                     if ($timeIn->greaterThan($threshold)) {
                         // Carbon 3 defaults diffInMinutes() to a signed
                         // result (Carbon 2 was always absolute) — without

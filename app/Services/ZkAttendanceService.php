@@ -31,7 +31,7 @@ class ZkAttendanceService
      * can tell it apart from one an admin created/edited by hand and never
      * silently overwrite the latter.
      */
-    protected const BIOMETRIC_REMARK = 'Recorded via ZKTeco biometric device';
+    public const BIOMETRIC_REMARK = 'Recorded via ZKTeco biometric device';
 
     /**
      * Process one ATTLOG line, e.g.:
@@ -324,10 +324,7 @@ class ZkAttendanceService
 
     protected function resolveStatus(Carbon $timeIn, ?float $totalHours): string
     {
-        $shiftStart = Carbon::parse($timeIn->toDateString().' '.config('attendance.shift_start'));
-        $graceMinutes = (int) config('attendance.late_grace_minutes');
-
-        if ($timeIn->greaterThan($shiftStart->copy()->addMinutes($graceMinutes))) {
+        if (Attendance::isLate($timeIn)) {
             return AttendanceStatus::Late->value;
         }
 

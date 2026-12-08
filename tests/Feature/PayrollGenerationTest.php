@@ -78,8 +78,8 @@ describe('Payroll generation (CreatePayroll::afterCreate)', function () {
             'total_hours' => 8, 'status' => 'present',
         ]);
         $employee->attendances()->create([
-            // 20 minutes past the 9:00 AM late threshold.
-            'date' => '2026-08-04', 'time_in' => '09:20:00', 'time_out' => '17:00:00',
+            // 20 minutes past the 8:00 AM shift start.
+            'date' => '2026-08-04', 'time_in' => '08:20:00', 'time_out' => '17:00:00',
             'total_hours' => 7.67, 'status' => 'late',
         ]);
         $employee->attendances()->create([

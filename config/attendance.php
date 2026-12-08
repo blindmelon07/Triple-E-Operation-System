@@ -7,11 +7,12 @@ return [
     | Shift Start Time
     |--------------------------------------------------------------------------
     |
-    | Used by the ZKTeco biometric integration to decide whether a first punch
-    | of the day counts as "present" or "late". 24-hour HH:MM format.
+    | Decides whether a time in (biometric or My Attendance) counts as
+    | "present" or "late", and is where payroll starts counting late minutes.
+    | 24-hour HH:MM format.
     |
     */
-    'shift_start' => env('ATTENDANCE_SHIFT_START', '09:00'),
+    'shift_start' => env('ATTENDANCE_SHIFT_START', '08:00'),
 
     /*
     |--------------------------------------------------------------------------
@@ -19,6 +20,7 @@ return [
     |--------------------------------------------------------------------------
     |
     | Punches within this many minutes after shift_start are still "present".
+    | Past it, late minutes are counted from shift_start itself.
     |
     */
     'late_grace_minutes' => env('ATTENDANCE_LATE_GRACE_MINUTES', 10),

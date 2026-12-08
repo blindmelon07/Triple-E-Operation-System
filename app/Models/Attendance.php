@@ -55,6 +55,18 @@ class Attendance extends Model
     }
 
     /**
+     * Whether a time in is past the shift start plus the grace period.
+     */
+    public static function isLate(Carbon $timeIn): bool
+    {
+        $cutoff = $timeIn->copy()
+            ->setTimeFromTimeString(config('attendance.shift_start'))
+            ->addMinutes((int) config('attendance.late_grace_minutes'));
+
+        return $timeIn->greaterThan($cutoff);
+    }
+
+    /**
      * Auto-calculate total hours from time_in and time_out.
      */
     public static function calculateTotalHours(?string $timeIn, ?string $timeOut): ?float
