@@ -1170,15 +1170,31 @@ class POSController extends Controller
             return response()->json(['success' => false, 'message' => 'No open register session.'], 422);
         }
 
-        if ($sale->cash_register_session_id !== $session->id) {
-            return response()->json(['success' => false, 'message' => 'This sale does not belong to the current register session.'], 422);
+        // A sale from the current session voids as usual. A past sale — one whose
+        // own session has since closed — can also be voided, with its refund
+        // coming out of this session (see VoidRequest::isPastSaleVoid()). A sale
+        // still sitting in another cashier's open session is theirs to void.
+        $isPastSale = (int) $sale->cash_register_session_id !== (int) $session->id;
+
+        if ($isPastSale && $sale->cash_register_session_id
+            && CashRegisterSession::open()->whereKey($sale->cash_register_session_id)->exists()) {
+            return response()->json(['success' => false, 'message' => "This sale belongs to another cashier's open register session."], 422);
         }
 
         if ($sale->is_voided) {
             return response()->json(['success' => false, 'message' => 'This sale has already been voided.'], 422);
         }
 
-        $existing = VoidRequest::where('sale_id', $sale->id)->where('status', 'pending')->first();
+        // A pending item or payment request on the same sale would race this one.
+        if (VoidRequest::where('sale_id', $sale->id)->pending()->where(fn ($q) => $q->whereNotNull('sale_item_id')->orWhereNotNull('sale_payment_id'))->exists()) {
+            return response()->json(['success' => false, 'message' => 'This sale already has a pending item or payment request. Wait for it to be reviewed first.'], 422);
+        }
+
+        $existing = VoidRequest::where('sale_id', $sale->id)
+            ->whereNull('sale_item_id')
+            ->whereNull('sale_payment_id')
+            ->where('status', 'pending')
+            ->first();
         if ($existing) {
             return response()->json(['success' => true, 'void_request_id' => $existing->id, 'message' => 'Void request already pending.']);
         }

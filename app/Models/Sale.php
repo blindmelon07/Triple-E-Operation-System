@@ -135,32 +135,7 @@ class Sale extends Model
      */
     public function voidAndReverse(?string $reason, string $movementNote): float
     {
-        $this->load('sale_items.product');
-
-        // Restore inventory. Skip any item already individually voided —
-        // its stock was already restored when that item-void was approved.
-        foreach ($this->sale_items as $item) {
-            if ($item->is_manual || ! $item->product_id || $item->is_voided) {
-                continue;
-            }
-
-            $baseQuantity = $item->quantity * $item->product->conversionFactorFor($item->unit);
-
-            $inventory = Inventory::where('product_id', $item->product_id)->first();
-            if ($inventory) {
-                $inventory->increment('quantity', $baseQuantity);
-            }
-
-            InventoryMovement::create([
-                'product_id'     => $item->product_id,
-                'type'           => 'in',
-                'quantity'       => $baseQuantity,
-                'reason'         => 'Void',
-                'reference_id'   => $this->id,
-                'reference_type' => self::class,
-                'notes'          => $movementNote,
-            ]);
-        }
+        $this->restoreStock($movementNote);
 
         // Reverse every register session this sale's money ever touched. Payments
         // collected after creation (or a partial down payment logged at creation)
@@ -189,6 +164,29 @@ class Sale extends Model
             }
         }
 
+        $this->markVoided($reason);
+
+        return (float) $loggedPayments->sum('amount') + max(0, $unloggedInitial);
+    }
+
+    /**
+     * Cash and other real money this sale has actually taken in: what's been
+     * paid against it, less any tax the customer withheld (a certificate, not
+     * money in the drawer). This is what a void hands back.
+     */
+    public function collectedAmount(): float
+    {
+        $withheld = (float) SalePayment::where('sale_id', $this->id)->sum('withholding_amount');
+
+        return max(0, round((float) $this->amount_paid - $withheld, 2));
+    }
+
+    /**
+     * Mark the sale voided and clear what it had collected. Must run inside a
+     * DB transaction, after the stock and the money have been dealt with.
+     */
+    public function markVoided(?string $reason): void
+    {
         $this->update([
             'is_voided'      => true,
             'voided_at'      => now(),
@@ -196,7 +194,39 @@ class Sale extends Model
             'amount_paid'    => 0,
             'payment_status' => 'unpaid',
         ]);
+    }
 
-        return (float) $loggedPayments->sum('amount') + max(0, $unloggedInitial);
+    /**
+     * Put the stock of every still-active line item back. Must run inside a DB
+     * transaction.
+     */
+    public function restoreStock(string $movementNote): void
+    {
+        $this->load('sale_items.product');
+
+        // Skip any item already individually voided — its stock was already
+        // restored when that item-void was approved.
+        foreach ($this->sale_items as $item) {
+            if ($item->is_manual || ! $item->product_id || $item->is_voided) {
+                continue;
+            }
+
+            $baseQuantity = $item->quantity * $item->product->conversionFactorFor($item->unit);
+
+            $inventory = Inventory::where('product_id', $item->product_id)->first();
+            if ($inventory) {
+                $inventory->increment('quantity', $baseQuantity);
+            }
+
+            InventoryMovement::create([
+                'product_id'     => $item->product_id,
+                'type'           => 'in',
+                'quantity'       => $baseQuantity,
+                'reason'         => 'Void',
+                'reference_id'   => $this->id,
+                'reference_type' => self::class,
+                'notes'          => $movementNote,
+            ]);
+        }
     }
 }

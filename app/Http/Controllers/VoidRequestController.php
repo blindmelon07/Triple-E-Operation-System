@@ -30,6 +30,7 @@ class VoidRequestController extends Controller
                 // outgoing item's details are shown for either.
                 $isItemLevel  = $vr->sale_item_id !== null;
                 $isExchange   = $vr->isItemExchange();
+                $isPastSale   = $vr->isPastSaleVoid();
                 $newItemPrice = $isExchange
                     ? round($vr->exchangeItems->sum(fn ($line) => (float) $line->unit_price * (float) $line->quantity), 2)
                     : null;
@@ -71,8 +72,14 @@ class VoidRequestController extends Controller
                     // What approving this would hand back to the customer, and how much
                     // they still owe on their other invoices — together these tell the
                     // approver whether the refund can be deducted from that balance.
-                    'refund_amount'         => $isItemLevel ? $this->expectedRefund($vr, $newItemPrice ?? 0.0) : 0.0,
-                    'customer_open_balance' => $isItemLevel && $vr->sale->customer_id
+                    'is_past_sale'          => $isPastSale,
+                    'sale_date'             => $vr->sale->date ? \Illuminate\Support\Carbon::parse($vr->sale->date)->toDateString() : null,
+                    'refund_amount'         => match (true) {
+                        $isItemLevel => $this->expectedRefund($vr, $newItemPrice ?? 0.0),
+                        $isPastSale  => $vr->sale->collectedAmount(),
+                        default      => 0.0,
+                    },
+                    'customer_open_balance' => ($isItemLevel || $isPastSale) && $vr->sale->customer_id
                         ? $this->otherOpenBalance($vr->sale)
                         : 0.0,
                 ];
@@ -166,6 +173,10 @@ class VoidRequestController extends Controller
                 return $this->approvePaymentVoid($request, $voidRequest);
             }
 
+            if ($voidRequest->isPastSaleVoid()) {
+                return $this->approvePastSaleVoid($request, $voidRequest);
+            }
+
             $sale = $voidRequest->sale;
 
             if ($sale->is_voided) {
@@ -205,6 +216,92 @@ class VoidRequestController extends Controller
             DB::rollBack();
             return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
+    }
+
+    /**
+     * Approve voiding a whole sale from an earlier, already-closed register
+     * session. Its stock goes back as with any void, but the sessions that took
+     * its money are left alone: they were reconciled and reported at close, and
+     * rewriting them would desync them from their own closure reports. Instead
+     * the money it collected is handed back now — refunded out of the requesting
+     * cashier's open session, or (refund_mode=credit) deducted from the
+     * customer's other unpaid invoices — same as an item void.
+     *
+     * Runs inside the same DB transaction / lock that approve() already opened.
+     */
+    private function approvePastSaleVoid(Request $request, VoidRequest $voidRequest): \Illuminate\Http\JsonResponse
+    {
+        $sale = Sale::where('id', $voidRequest->sale_id)->lockForUpdate()->first();
+
+        if (! $sale || $sale->is_voided) {
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => 'Sale is already voided.'], 422);
+        }
+
+        $oldAmountPaid = round((float) $sale->amount_paid, 2);
+        $refundAmount  = $sale->collectedAmount();
+
+        // The refund is posted to the session that asked for the void. If that
+        // shift has closed while the request sat waiting, posting to it now would
+        // rewrite a reconciled session — exactly what this path exists to avoid.
+        if ($refundAmount > 0.01) {
+            $actingSession = CashRegisterSession::find($voidRequest->cash_register_session_id);
+
+            if (! $actingSession || $actingSession->status !== \App\Enums\CashRegisterStatus::Open) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => "The requesting cashier's register session has closed. Reject this request and have them request the void again from their current session.",
+                ], 422);
+            }
+        }
+
+        $sale->restoreStock("Past sale voided via POS (manager approved) — Sale #{$sale->id}");
+
+        [$refundMode, $creditedAmount] = $this->handBack($request, $sale, $refundAmount, $oldAmountPaid, $voidRequest);
+
+        $sale->markVoided($voidRequest->void_reason);
+
+        $voidRequest->update([
+            'status'          => 'approved',
+            'reviewed_by_id'  => auth()->id(),
+            'reviewed_at'     => now(),
+            'refund_mode'     => $refundMode,
+            'credited_amount' => $creditedAmount,
+        ]);
+
+        DB::commit();
+
+        AuditLog::create([
+            'user_id'         => auth()->id(),
+            'user_name'       => auth()->user()?->name,
+            'action'          => 'approved_past_sale_void',
+            'auditable_type'  => VoidRequest::class,
+            'auditable_id'    => $voidRequest->id,
+            'auditable_label' => "Void Request #{$voidRequest->id} for past Sale #{$sale->id}",
+            'old_values'      => [
+                'amount_paid'              => $oldAmountPaid,
+                'cash_register_session_id' => $sale->cash_register_session_id,
+            ],
+            'new_values'      => [
+                'void_reason'              => $voidRequest->void_reason,
+                'total'                    => $sale->total,
+                'refund_amount'            => $refundAmount,
+                'credited_amount'          => $creditedAmount,
+                'refunded_from_session_id' => $voidRequest->cash_register_session_id,
+            ],
+            'ip_address'      => $request->ip(),
+            'user_agent'      => $request->userAgent(),
+        ]);
+
+        $message = 'Void approved.';
+        if ($creditedAmount > 0.01) {
+            $message .= $this->creditNote($refundAmount, $creditedAmount);
+        } elseif ($refundAmount > 0.01) {
+            $message .= ' Refund ₱' . number_format($refundAmount, 2) . ' to the customer.';
+        }
+
+        return response()->json(['success' => true, 'message' => $message]);
     }
 
     /**

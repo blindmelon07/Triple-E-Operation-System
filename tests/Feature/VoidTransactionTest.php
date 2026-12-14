@@ -318,6 +318,138 @@ describe('approveVoidRequest', function () {
 
 });
 
+// ─── past-sale void (sale from an earlier, closed session) ──────────────────
+
+function closedSessionWithSale(User $cashier, float $total = 500.0, string $method = 'cash'): array
+{
+    $old = openSession($cashier);
+    $old->update([
+        'total_sales'        => $total,
+        'total_cash_sales'   => $method === 'cash' ? $total : 0,
+        'total_transactions' => 1,
+        'status'             => CashRegisterStatus::Closed,
+        'closed_at'          => now()->subDay(),
+    ]);
+
+    return [$old, makePaidSale($old, $total, $method)];
+}
+
+function pastVoidRequest(Sale $sale, User $cashier, CashRegisterSession $session): VoidRequest
+{
+    return VoidRequest::create([
+        'sale_id'                  => $sale->id,
+        'requested_by_id'          => $cashier->id,
+        'cash_register_session_id' => $session->id,
+        'void_reason'              => 'Returned days later',
+        'status'                   => 'pending',
+    ]);
+}
+
+describe('pastSaleVoid', function () {
+
+    it('cashier can request a void for a sale from a closed session', function () {
+        Notification::fake();
+        $cashier = makeCashier();
+        makeAdmin();
+        [, $sale] = closedSessionWithSale($cashier);
+        openSession($cashier);
+
+        actingAs($cashier);
+        postJson("/pos/void-request/{$sale->id}", ['void_reason' => 'Returned'])
+            ->assertOk()->assertJson(['success' => true]);
+
+        expect(VoidRequest::where('sale_id', $sale->id)->pending()->first()->isPastSaleVoid())->toBeTrue();
+    });
+
+    it('approval refunds out of the current session and leaves the closed one alone', function () {
+        $cashier = makeCashier();
+        $admin   = makeAdmin();
+        [$old, $sale] = closedSessionWithSale($cashier, 500, 'cash');
+        [$product, $inventory] = attachProductItem($sale, 2);
+        $current = openSession($cashier);
+        $current->update(['total_sales' => 800, 'total_cash_sales' => 800, 'total_transactions' => 3]);
+
+        $vr = pastVoidRequest($sale, $cashier, $current);
+
+        actingAs($admin);
+        postJson("/pos/void-requests/{$vr->id}/approve")
+            ->assertOk()->assertJson(['success' => true]);
+
+        $sale->refresh();
+        expect($sale->is_voided)->toBeTrue();
+        expect((float) $sale->amount_paid)->toBe(0.0);
+        expect((float) $inventory->fresh()->quantity)->toBe(12.0);
+
+        $old->refresh();
+        expect((float) $old->total_sales)->toBe(500.0);
+        expect((float) $old->total_cash_sales)->toBe(500.0);
+        expect($old->total_transactions)->toBe(1);
+
+        $current->refresh();
+        expect((float) $current->total_sales)->toBe(300.0);
+        expect((float) $current->total_cash_sales)->toBe(300.0);
+        expect($current->total_transactions)->toBe(3);
+        expect($vr->fresh()->status)->toBe('approved');
+    });
+
+    it('can deduct the refund from the customer\'s other unpaid invoices instead', function () {
+        $cashier  = makeCashier();
+        $admin    = makeAdmin();
+        [, $sale] = closedSessionWithSale($cashier, 500, 'cash');
+        $customer = \App\Models\Customer::factory()->create();
+        $sale->update(['customer_id' => $customer->id]);
+
+        $open = Sale::factory()->create([
+            'customer_id'    => $customer->id,
+            'total'          => 300,
+            'amount_paid'    => 0,
+            'payment_status' => 'unpaid',
+            'payment_method' => 'charge',
+        ]);
+
+        $current = openSession($cashier);
+        $current->update(['total_sales' => 800, 'total_cash_sales' => 800]);
+        $vr = pastVoidRequest($sale, $cashier, $current);
+
+        actingAs($admin);
+        postJson("/pos/void-requests/{$vr->id}/approve", ['refund_mode' => 'credit'])->assertOk();
+
+        expect($open->fresh()->payment_status)->toBe('paid');
+        expect((float) $vr->fresh()->credited_amount)->toBe(300.0);
+        // Only the 200 the invoices could not absorb leaves the drawer.
+        expect((float) $current->fresh()->total_cash_sales)->toBe(600.0);
+    });
+
+    it('refuses approval once the requesting session has closed', function () {
+        $cashier = makeCashier();
+        $admin   = makeAdmin();
+        [, $sale] = closedSessionWithSale($cashier, 500, 'cash');
+        $current = openSession($cashier);
+        $vr = pastVoidRequest($sale, $cashier, $current);
+        $current->update(['status' => CashRegisterStatus::Closed, 'closed_at' => now()]);
+
+        actingAs($admin);
+        postJson("/pos/void-requests/{$vr->id}/approve")->assertStatus(422);
+
+        expect($sale->fresh()->is_voided)->toBeFalse();
+        expect($vr->fresh()->status)->toBe('pending');
+    });
+
+    it('lists a past-sale void with its refund for the approver', function () {
+        $cashier = makeCashier();
+        $admin   = makeAdmin();
+        [, $sale] = closedSessionWithSale($cashier, 500, 'cash');
+        $vr = pastVoidRequest($sale, $cashier, openSession($cashier));
+
+        actingAs($admin);
+        $req = collect(getJson('/pos/void-requests/pending')->json('requests'))->firstWhere('id', $vr->id);
+
+        expect($req['is_past_sale'])->toBeTrue();
+        expect((float) $req['refund_amount'])->toBe(500.0);
+    });
+
+});
+
 // ─── reject (POST /pos/void-requests/{id}/reject) ───────────────────────────
 
 describe('rejectVoidRequest', function () {

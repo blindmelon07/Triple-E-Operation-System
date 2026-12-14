@@ -87,6 +87,21 @@ class VoidRequest extends Model
         return $this->type === 'payment_void';
     }
 
+    /**
+     * Whether this request voids a whole sale rung up in an earlier (other)
+     * register session than the one asking. Such a sale's own session is
+     * already closed and reconciled, so its money is handed back out of the
+     * requesting session instead of being taken off the old one.
+     */
+    public function isPastSaleVoid(): bool
+    {
+        return $this->sale_item_id === null
+            && ! $this->isPaymentVoid()
+            && ! $this->isItemExchange()
+            && $this->cash_register_session_id !== null
+            && (int) $this->sale?->cash_register_session_id !== (int) $this->cash_register_session_id;
+    }
+
     public function requestedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'requested_by_id');

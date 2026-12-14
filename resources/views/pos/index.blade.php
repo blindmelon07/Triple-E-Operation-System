@@ -1697,7 +1697,7 @@
                                     </div>
 
                                     <!-- Per-item list: exchange works on a sale from any date, but per-item
-                                         and whole-sale void stay limited to the current open session below -->
+                                         void stays limited to the current open session below -->
                                     <div
                                         x-show="!sale.is_voided && (sale.sale_items || []).length"
                                         class="mt-2 space-y-0.5"
@@ -1768,8 +1768,10 @@
                                     <div class="text-lg font-bold"
                                          :class="sale.is_voided ? 'text-red-400 line-through' : 'text-purple-600 dark:text-purple-400'"
                                          x-text="'₱' + parseFloat(sale.total).toFixed(2)"></div>
+                                    <!-- Whole-sale void: any date. A past sale's refund comes out of the
+                                         current drawer; the server refuses one still in another cashier's open session. -->
                                     <button
-                                        x-show="!sale.is_voided && registerSessionId && sale.cash_register_session_id == registerSessionId"
+                                        x-show="!sale.is_voided && registerSessionId"
                                         @click.stop="openVoidModal(sale)"
                                         class="text-xs px-3 py-1 bg-red-100 hover:bg-red-200 dark:bg-red-900/30 dark:hover:bg-red-900/50 text-red-700 dark:text-red-400 rounded-lg transition font-semibold"
                                     >
@@ -1871,6 +1873,14 @@
                 <p class="text-sm text-gray-600 dark:text-gray-400">
                     This will permanently void the sale and restore inventory. This action cannot be undone.
                 </p>
+                <p x-show="saleToVoid && saleToVoid.cash_register_session_id != registerSessionId"
+                   class="text-sm p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-700"
+                   x-text="saleToVoid
+                       ? 'This sale is from a past register session (' + new Date(saleToVoid.date).toLocaleDateString('en-US', {month: 'short', day: 'numeric', year: 'numeric'}) + ').'
+                         + (parseFloat(saleToVoid.amount_paid) > 0
+                             ? ' Any refund of the ₱' + parseFloat(saleToVoid.amount_paid).toFixed(2) + ' paid comes out of your current drawer, unless the manager deducts it from the customer\'s unpaid balance.'
+                             : '')
+                       : ''"></p>
                 <div>
                     <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Reason for void <span class="text-red-500">*</span></label>
                     <input
@@ -2734,6 +2744,8 @@
                                         <span x-show="vr.is_item_void" class="text-xs px-2 py-0.5 bg-orange-200 dark:bg-orange-800 text-orange-800 dark:text-orange-300 rounded font-semibold">ITEM VOID</span>
                                         <span x-show="vr.is_exchange" class="text-xs px-2 py-0.5 bg-blue-200 dark:bg-blue-800 text-blue-800 dark:text-blue-300 rounded font-semibold">ITEM EXCHANGE</span>
                                         <span x-show="vr.is_payment_void" class="text-xs px-2 py-0.5 bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-400 rounded font-semibold">PAYMENT VOID</span>
+                                        <span x-show="vr.is_past_sale" class="text-xs px-2 py-0.5 bg-amber-200 dark:bg-amber-800 text-amber-800 dark:text-amber-200 rounded font-semibold"
+                                              x-text="'PAST SALE' + (vr.sale_date ? ' · ' + vr.sale_date : '')"></span>
                                     </div>
                                     <p class="text-sm text-gray-600 dark:text-gray-400"><span class="font-medium">Customer:</span> <span x-text="vr.customer_name"></span></p>
                                     <template x-if="vr.is_payment_void">
@@ -2798,6 +2810,10 @@
                                        x-text="'The remaining ₱' + (vr.refund_amount - vr.customer_open_balance).toFixed(2) + ' will be refunded in cash.'"></p>
                                 </div>
                             </template>
+                            <!-- Past sale with nothing to deduct from: say plainly that cash leaves today's drawer -->
+                            <p x-show="vr.is_past_sale && vr.refund_amount > 0 && !(vr.customer_open_balance > 0)"
+                               class="mb-3 p-3 bg-white dark:bg-gray-800 border border-orange-200 dark:border-orange-700 rounded-lg text-sm text-gray-700 dark:text-gray-300"
+                               x-text="'₱' + parseFloat(vr.refund_amount).toFixed(2) + ' will be refunded in cash out of ' + vr.requested_by + '\'s current drawer.'"></p>
                             <div class="flex gap-2">
                                 <button
                                     @click="approveVoidRequest(vr)"
@@ -4758,9 +4774,16 @@
                                         this.recentSales[idx].is_voided = true;
                                         this.recentSales[idx].void_reason = this.voidReason;
                                     }
+                                    const voided = this.saleToVoid;
                                     this.searchRecentSales();
                                     this.saleToVoid = null;
-                                    alert('Void approved! The transaction has been voided.');
+
+                                    // A past sale's money is handed back now, out of this drawer.
+                                    const isPast = voided && voided.cash_register_session_id != this.registerSessionId;
+                                    const cashBack = isPast ? Math.max(0, parseFloat(voided.amount_paid || 0) - credited) : 0;
+                                    alert('Void approved! The transaction has been voided.'
+                                        + (cashBack > 0.01 ? ` Refund ₱${cashBack.toFixed(2)} to the customer from your drawer.` : '')
+                                        + (isPast ? creditNote : ''));
                                 }
 
                                 this.voidReason = '';
@@ -4849,7 +4872,7 @@
                         });
                         const data = await res.json();
                         if (data.success) {
-                            if (data.message && request.refund_mode === 'credit') alert(data.message);
+                            if (data.message && (request.refund_mode === 'credit' || request.is_past_sale)) alert(data.message);
                             this.pendingVoidRequests = this.pendingVoidRequests.filter(vr => vr.id !== id);
                             this.pendingVoidCount = Math.max(0, this.pendingVoidCount - 1);
                             // Refresh the recent sales list if it is loaded
