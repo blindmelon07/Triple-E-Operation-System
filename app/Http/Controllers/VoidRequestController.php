@@ -21,7 +21,7 @@ class VoidRequestController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
         }
 
-        $requests = VoidRequest::with(['sale.customer', 'saleItem.product', 'exchangeItems.product', 'requestedBy'])
+        $requests = VoidRequest::with(['sale.customer', 'saleItem.product', 'salePayment', 'exchangeItems.product', 'requestedBy'])
             ->pending()
             ->orderBy('created_at')
             ->get()
@@ -44,6 +44,12 @@ class VoidRequestController extends Controller
                     'created_at'    => $vr->created_at->toDateTimeString(),
                     'is_item_void'  => $vr->isItemVoid(),
                     'is_exchange'   => $isExchange,
+                    'is_payment_void'     => $vr->isPaymentVoid(),
+                    'payment_amount'      => $vr->isPaymentVoid() ? (float) $vr->salePayment?->amount : null,
+                    'payment_withholding' => $vr->isPaymentVoid() ? (float) $vr->salePayment?->withholding_amount : null,
+                    'payment_method'      => $vr->isPaymentVoid() ? $vr->salePayment?->payment_method : null,
+                    'payment_reference'   => $vr->isPaymentVoid() ? $vr->salePayment?->reference_number : null,
+                    'payment_date'        => $vr->isPaymentVoid() ? $vr->salePayment?->created_at?->toDateTimeString() : null,
                     'item_name'     => $isItemLevel
                         ? ($vr->saleItem?->is_manual ? $vr->saleItem?->product_description : $vr->saleItem?->product?->name)
                         : null,
@@ -156,6 +162,10 @@ class VoidRequestController extends Controller
                 return $this->approveItemVoid($request, $voidRequest);
             }
 
+            if ($voidRequest->isPaymentVoid()) {
+                return $this->approvePaymentVoid($request, $voidRequest);
+            }
+
             $sale = $voidRequest->sale;
 
             if ($sale->is_voided) {
@@ -195,6 +205,107 @@ class VoidRequestController extends Controller
             DB::rollBack();
             return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
+    }
+
+    /**
+     * Approve a request to undo one Settle Invoice payment: the money and any
+     * withheld tax come back off the sale's amount paid (so the balance is owed
+     * again), the register session that took the payment gives it back, and the
+     * payment row is marked voided rather than deleted.
+     *
+     * The session reversed is the one the payment was posted to, which is always
+     * the requesting cashier's session (requestPaymentVoid() allows nothing else).
+     *
+     * Runs inside the same DB transaction / lock that approve() already opened.
+     */
+    private function approvePaymentVoid(Request $request, VoidRequest $voidRequest): \Illuminate\Http\JsonResponse
+    {
+        $payment = SalePayment::withVoided()
+            ->where('id', $voidRequest->sale_payment_id)
+            ->lockForUpdate()
+            ->first();
+
+        if (! $payment || $payment->isVoided()) {
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => 'This payment has already been voided.'], 422);
+        }
+
+        $sale = Sale::where('id', $payment->sale_id)->lockForUpdate()->first();
+
+        if ($sale->is_voided) {
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => 'Sale is already voided.'], 422);
+        }
+
+        $amount      = round((float) $payment->amount, 2);
+        $withholding = round((float) $payment->withholding_amount, 2);
+        $applied     = round($amount + $withholding, 2);
+        $oldPaid     = round((float) $sale->amount_paid, 2);
+
+        // An item void/exchange may already have handed part of this money back.
+        // Taking the full payment off again would refund it twice.
+        if ($applied > $oldPaid + 0.001) {
+            DB::rollBack();
+            return response()->json([
+                'success' => false,
+                'message' => 'Part of this payment was already refunded by an item void or exchange, so it cannot be voided as a whole.',
+            ], 422);
+        }
+
+        $newPaid   = round($oldPaid - $applied, 2);
+        $newStatus = $newPaid >= (float) $sale->total - 0.001 ? 'paid' : ($newPaid > 0.001 ? 'partial' : 'unpaid');
+
+        $sale->update([
+            'amount_paid'    => $newPaid,
+            'payment_status' => $newStatus,
+        ]);
+
+        // Settle Invoice only posts real money (never withheld tax) to the
+        // register, and counts it as a transaction, so undo exactly that.
+        if ($amount > 0 && $payment->cash_register_session_id) {
+            CashRegisterSession::find($payment->cash_register_session_id)
+                ?->reverseSale($amount, $payment->payment_method === 'cash');
+        }
+
+        $payment->update([
+            'voided_at'    => now(),
+            'voided_by_id' => auth()->id(),
+            'void_reason'  => $voidRequest->void_reason,
+        ]);
+
+        $voidRequest->update([
+            'status'         => 'approved',
+            'reviewed_by_id' => auth()->id(),
+            'reviewed_at'    => now(),
+        ]);
+
+        DB::commit();
+
+        AuditLog::create([
+            'user_id'         => auth()->id(),
+            'user_name'       => auth()->user()?->name,
+            'action'          => 'approved_payment_void',
+            'auditable_type'  => VoidRequest::class,
+            'auditable_id'    => $voidRequest->id,
+            'auditable_label' => "Void Request #{$voidRequest->id} for Sale #{$sale->id}",
+            'old_values'      => [
+                'amount_paid'    => $oldPaid,
+            ],
+            'new_values'      => [
+                'void_reason'              => $voidRequest->void_reason,
+                'sale_payment_id'          => $payment->id,
+                'amount'                   => $amount,
+                'withholding_amount'       => $withholding,
+                'payment_method'           => $payment->payment_method,
+                'cash_register_session_id' => $payment->cash_register_session_id,
+                'amount_paid'              => $newPaid,
+                'payment_status'           => $newStatus,
+            ],
+            'ip_address'      => $request->ip(),
+            'user_agent'      => $request->userAgent(),
+        ]);
+
+        return response()->json(['success' => true, 'message' => 'Payment void approved.']);
     }
 
     /**
@@ -778,6 +889,7 @@ class VoidRequestController extends Controller
             'new_values'      => [
                 'type'         => $voidRequest->type ?? 'void',
                 'sale_item_id' => $voidRequest->sale_item_id,
+                'sale_payment_id' => $voidRequest->sale_payment_id,
                 'void_reason'  => $voidRequest->void_reason,
             ],
             'ip_address'      => request()->ip(),

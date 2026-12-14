@@ -22,7 +22,11 @@ class VoidRequestNotification extends Notification
         $sale = $this->voidRequest->sale;
         $requester = $this->voidRequest->requestedBy;
 
-        $label = $this->voidRequest->isItemExchange() ? 'Item exchange request' : 'Void request';
+        $label = match (true) {
+            $this->voidRequest->isItemExchange() => 'Item exchange request',
+            $this->voidRequest->isPaymentVoid()  => 'Payment void request',
+            default                              => 'Void request',
+        };
 
         return [
             'void_request_id' => $this->voidRequest->id,

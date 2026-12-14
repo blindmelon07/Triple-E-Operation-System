@@ -1087,7 +1087,7 @@ class POSController extends Controller
             $dateTo = $request->query('date_to');
             $hasFilters = $search !== '' || $dateFrom || $dateTo;
 
-            $query = Sale::with(['customer', 'sale_items.product'])
+            $query = Sale::with(['customer', 'sale_items.product', 'payments'])
                 ->withCount(['sale_items' => fn ($q) => $q->active()])
                 ->orderBy('created_at', 'desc');
 
@@ -1107,6 +1107,23 @@ class POSController extends Controller
             }
 
             $sales = $query->limit($hasFilters ? 200 : 50)->get();
+
+            // Settle Invoice usually pays off older invoices that fall outside the
+            // recent-50 list. Add the ones settled in this cashier's open session so
+            // those payments can be found (and voided) without searching.
+            if (! $hasFilters) {
+                $sessionId = CashRegisterSession::open()->forUser(auth()->id())->value('id');
+
+                if ($sessionId) {
+                    $settled = Sale::with(['customer', 'sale_items.product', 'payments'])
+                        ->withCount(['sale_items' => fn ($q) => $q->active()])
+                        ->whereHas('payments', fn ($q) => $q->where('cash_register_session_id', $sessionId))
+                        ->whereNotIn('id', $sales->pluck('id'))
+                        ->get();
+
+                    $sales = $settled->concat($sales)->values();
+                }
+            }
 
             return response()->json([
                 'success' => true,
@@ -1255,6 +1272,70 @@ class POSController extends Controller
             'success'         => true,
             'void_request_id' => $voidRequest->id,
             'message'         => 'Item void request submitted. Waiting for manager approval.',
+        ]);
+    }
+
+    /**
+     * Ask to undo one Settle Invoice payment (wrong invoice, wrong amount, wrong
+     * method). The sale itself stays; only that payment comes off it. Limited to
+     * payments taken in the cashier's current open session, like sale voids.
+     */
+    public function requestPaymentVoid(Request $request, SalePayment $payment): \Illuminate\Http\JsonResponse
+    {
+        $validated = $request->validate([
+            'void_reason' => 'required|string|max:255',
+        ]);
+
+        $session = CashRegisterSession::open()
+            ->forUser(auth()->id())
+            ->first();
+
+        if (! $session) {
+            return response()->json(['success' => false, 'message' => 'No open register session.'], 422);
+        }
+
+        if ((int) $payment->cash_register_session_id !== (int) $session->id) {
+            return response()->json(['success' => false, 'message' => 'This payment was not collected in the current register session.'], 422);
+        }
+
+        $sale = $payment->sale;
+
+        if (! $sale || $sale->is_voided) {
+            return response()->json(['success' => false, 'message' => 'This sale has already been voided.'], 422);
+        }
+
+        $existing = VoidRequest::where('sale_payment_id', $payment->id)->where('status', 'pending')->first();
+        if ($existing) {
+            return response()->json(['success' => true, 'void_request_id' => $existing->id, 'message' => 'Void request already pending.']);
+        }
+
+        $voidRequest = VoidRequest::create([
+            'sale_id'                  => $sale->id,
+            'sale_payment_id'          => $payment->id,
+            'type'                     => 'payment_void',
+            'requested_by_id'          => auth()->id(),
+            'cash_register_session_id' => $session->id,
+            'void_reason'              => $validated['void_reason'],
+            'status'                   => 'pending',
+        ]);
+
+        $this->logVoidRequest($request, $voidRequest, 'requested_payment_void', [
+            'sale_payment_id'    => $payment->id,
+            'amount'             => $payment->amount,
+            'withholding_amount' => $payment->withholding_amount,
+            'payment_method'     => $payment->payment_method,
+        ]);
+
+        $existingRoles = Role::whereIn('name', ['admin', 'super_admin'])->pluck('name')->toArray();
+        if (!empty($existingRoles)) {
+            User::role($existingRoles)->get()
+                ->each(fn ($manager) => $manager->notify(new VoidRequestNotification($voidRequest)));
+        }
+
+        return response()->json([
+            'success'         => true,
+            'void_request_id' => $voidRequest->id,
+            'message'         => 'Payment void request submitted. Waiting for manager approval.',
         ]);
     }
 

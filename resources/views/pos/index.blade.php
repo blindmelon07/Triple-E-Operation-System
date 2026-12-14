@@ -1735,6 +1735,34 @@
                                             </div>
                                         </template>
                                     </div>
+
+                                    <!-- Payments logged after the sale (Settle Invoice). Only ones taken in
+                                         the current open session can be voided, same as sale voids. -->
+                                    <div
+                                        x-show="!sale.is_voided && (sale.payments || []).length"
+                                        class="mt-2 space-y-0.5"
+                                    >
+                                        <div class="text-xs font-medium text-gray-600 dark:text-gray-300">Payments:</div>
+                                        <template x-for="payment in (sale.payments || [])" :key="payment.id">
+                                            <div class="flex items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400 pl-2 border-l-2 border-gray-200 dark:border-gray-600">
+                                                <span class="truncate"
+                                                      x-text="new Date(payment.created_at).toLocaleString('en-US', {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})
+                                                          + ' · ' + payment.payment_method.toUpperCase()
+                                                          + ' · ₱' + parseFloat(payment.amount).toFixed(2)
+                                                          + (parseFloat(payment.withholding_amount) > 0 ? ' (+₱' + parseFloat(payment.withholding_amount).toFixed(2) + ' withheld)' : '')"></span>
+                                                <button
+                                                    x-show="registerSessionId && payment.cash_register_session_id == registerSessionId"
+                                                    @click.stop="openVoidPaymentModal(sale, payment)"
+                                                    class="shrink-0 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
+                                                    title="Void this payment"
+                                                >
+                                                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                                                    </svg>
+                                                </button>
+                                            </div>
+                                        </template>
+                                    </div>
                                 </div>
                                 <div class="text-right flex flex-col items-end gap-2">
                                     <div class="text-lg font-bold"
@@ -1863,6 +1891,68 @@
                 </button>
                 <button
                     @click="submitVoidRequest()"
+                    :disabled="!voidReason.trim() || isVoiding"
+                    class="flex-1 px-4 py-3 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl transition font-semibold flex items-center justify-center gap-2"
+                >
+                    <svg x-show="isVoiding" class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
+                    </svg>
+                    <span x-text="isVoiding ? 'Submitting...' : 'Request Void'"></span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Void Payment Modal (undo one Settle Invoice payment; the sale stays) -->
+    <div
+        x-show="showVoidPaymentModal"
+        x-cloak
+        @keydown.escape.window="showVoidPaymentModal = false"
+        class="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
+        @click.self="showVoidPaymentModal = false"
+    >
+        <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-md w-full mx-4">
+            <div class="p-6 border-b border-gray-200 dark:border-gray-700">
+                <div class="flex items-center gap-3">
+                    <div class="p-2 bg-red-100 dark:bg-red-900/30 rounded-lg">
+                        <svg class="w-6 h-6 text-red-600 dark:text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
+                        </svg>
+                    </div>
+                    <div>
+                        <h3 class="text-xl font-bold text-gray-900 dark:text-white">Void Payment</h3>
+                        <p class="text-sm text-gray-500 dark:text-gray-400"
+                           x-text="paymentToVoid ? 'Receipt #' + String(paymentToVoid.sale_id).padStart(6, '0') + ' — ₱' + parseFloat(paymentToVoid.amount).toFixed(2) + ' ' + paymentToVoid.payment_method.toUpperCase() : ''"></p>
+                    </div>
+                </div>
+            </div>
+            <div class="p-6 space-y-4">
+                <p class="text-sm text-gray-600 dark:text-gray-400">
+                    This will cancel this payment only. The amount goes back on the customer's balance and comes off this register session. The sale and its items stay. This action cannot be undone.
+                </p>
+                <p x-show="paymentToVoid && parseFloat(paymentToVoid.withholding) > 0" class="text-sm text-orange-700 dark:text-orange-400"
+                   x-text="paymentToVoid ? 'The ₱' + parseFloat(paymentToVoid.withholding).toFixed(2) + ' tax withheld on this payment is voided too.' : ''"></p>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Reason for void <span class="text-red-500">*</span></label>
+                    <input
+                        type="text"
+                        x-model="voidReason"
+                        placeholder="e.g. Wrong invoice, wrong amount, wrong payment method..."
+                        class="w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-red-500 dark:bg-gray-700 dark:text-white text-base"
+                        @keydown.enter="submitPaymentVoidRequest()"
+                    >
+                </div>
+            </div>
+            <div class="p-6 border-t border-gray-200 dark:border-gray-700 flex gap-3">
+                <button
+                    @click="showVoidPaymentModal = false; voidReason = ''; paymentToVoid = null"
+                    class="flex-1 px-4 py-3 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl hover:bg-gray-300 dark:hover:bg-gray-600 transition font-semibold"
+                >
+                    Cancel
+                </button>
+                <button
+                    @click="submitPaymentVoidRequest()"
                     :disabled="!voidReason.trim() || isVoiding"
                     class="flex-1 px-4 py-3 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl transition font-semibold flex items-center justify-center gap-2"
                 >
@@ -2643,8 +2733,23 @@
                                         <p class="font-bold text-gray-900 dark:text-white" x-text="'Receipt #' + String(vr.sale_id).padStart(6, '0')"></p>
                                         <span x-show="vr.is_item_void" class="text-xs px-2 py-0.5 bg-orange-200 dark:bg-orange-800 text-orange-800 dark:text-orange-300 rounded font-semibold">ITEM VOID</span>
                                         <span x-show="vr.is_exchange" class="text-xs px-2 py-0.5 bg-blue-200 dark:bg-blue-800 text-blue-800 dark:text-blue-300 rounded font-semibold">ITEM EXCHANGE</span>
+                                        <span x-show="vr.is_payment_void" class="text-xs px-2 py-0.5 bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-400 rounded font-semibold">PAYMENT VOID</span>
                                     </div>
                                     <p class="text-sm text-gray-600 dark:text-gray-400"><span class="font-medium">Customer:</span> <span x-text="vr.customer_name"></span></p>
+                                    <template x-if="vr.is_payment_void">
+                                        <div>
+                                            <p class="text-sm text-gray-600 dark:text-gray-400">
+                                                <span class="font-medium">Payment:</span>
+                                                <span x-text="'₱' + parseFloat(vr.payment_amount).toFixed(2) + ' ' + (vr.payment_method || '').toUpperCase()
+                                                    + (vr.payment_reference ? ' (Ref: ' + vr.payment_reference + ')' : '')
+                                                    + (vr.payment_date ? ' — ' + vr.payment_date : '')"></span>
+                                            </p>
+                                            <p x-show="vr.payment_withholding > 0" class="text-sm text-gray-600 dark:text-gray-400">
+                                                <span class="font-medium">Tax withheld:</span>
+                                                <span x-text="'₱' + parseFloat(vr.payment_withholding).toFixed(2)"></span>
+                                            </p>
+                                        </div>
+                                    </template>
                                     <template x-if="vr.is_item_void || vr.is_exchange">
                                         <p class="text-sm text-gray-600 dark:text-gray-400">
                                             <span class="font-medium" x-text="vr.is_exchange ? 'Remove:' : 'Item:'"></span>
@@ -2667,7 +2772,7 @@
                                         </div>
                                     </template>
                                     <p class="text-sm text-gray-600 dark:text-gray-400">
-                                        <span class="font-medium" x-text="(vr.is_item_void || vr.is_exchange) ? 'Sale total:' : 'Amount:'"></span>
+                                        <span class="font-medium" x-text="(vr.is_item_void || vr.is_exchange || vr.is_payment_void) ? 'Sale total:' : 'Amount:'"></span>
                                         <span x-text="'₱' + parseFloat(vr.sale_total).toFixed(2)"></span>
                                     </p>
                                     <p class="text-sm text-gray-600 dark:text-gray-400"><span class="font-medium">Requested by:</span> <span x-text="vr.requested_by"></span></p>
@@ -3110,6 +3215,8 @@
                 isVoiding: false,
                 showVoidItemModal: false,
                 itemToVoid: null,
+                showVoidPaymentModal: false,
+                paymentToVoid: null, // a Settle Invoice payment: {id, sale_id, amount, withholding, payment_method, created_at}
                 voidPollTarget: 'sale', // 'sale' | 'item' | 'exchange' — which flow the pending request belongs to
                 // Exchange item flow (swap a line item of a completed sale for one or more replacements)
                 showExchangeItemModal: false,
@@ -4350,6 +4457,52 @@
                     this.showVoidItemModal = true;
                 },
 
+                openVoidPaymentModal(sale, payment) {
+                    this.paymentToVoid = {
+                        id: payment.id,
+                        sale_id: sale.id,
+                        amount: parseFloat(payment.amount) || 0,
+                        withholding: parseFloat(payment.withholding_amount) || 0,
+                        payment_method: payment.payment_method,
+                        created_at: payment.created_at,
+                    };
+                    this.voidReason = '';
+                    this.voidPollTarget = 'payment';
+                    this.showVoidPaymentModal = true;
+                },
+
+                async submitPaymentVoidRequest() {
+                    if (!this.paymentToVoid || !this.voidReason.trim() || this.isVoiding) return;
+
+                    this.isVoiding = true;
+                    try {
+                        const response = await fetch(`/pos/void-request-payment/${this.paymentToVoid.id}`, {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'Accept': 'application/json',
+                                'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+                            },
+                            body: JSON.stringify({ void_reason: this.voidReason.trim() }),
+                        });
+
+                        const data = await response.json();
+
+                        if (data.success) {
+                            this.currentVoidRequestId = data.void_request_id;
+                            this.showVoidPaymentModal = false;
+                            this.showVoidWaitingModal = true;
+                            this.startVoidPolling();
+                        } else {
+                            alert(data.message || 'Failed to submit void request.');
+                        }
+                    } catch (e) {
+                        alert('An error occurred. Please try again.');
+                    } finally {
+                        this.isVoiding = false;
+                    }
+                },
+
                 openExchangeItemModal(sale, item) {
                     this.itemToExchange = {
                         id: item.id,
@@ -4577,6 +4730,19 @@
                                                     : `Exchange approved!${creditNote}`)
                                                 : 'Exchange approved! No price difference.')
                                     );
+                                } else if (this.voidPollTarget === 'payment') {
+                                    // Mirror what the server took off this session.
+                                    const p = this.paymentToVoid;
+                                    if (p && p.amount > 0) {
+                                        this.registerTotalSales -= p.amount;
+                                        this.registerTotalTransactions = Math.max(0, this.registerTotalTransactions - 1);
+                                        if (p.payment_method === 'cash') this.registerTotalCashSales -= p.amount;
+                                    }
+                                    this.fetchRecentSales();
+                                    this.paymentToVoid = null;
+                                    alert(p && p.payment_method === 'cash' && p.amount > 0
+                                        ? `Payment void approved! Return ₱${p.amount.toFixed(2)} to the customer if it was collected.`
+                                        : 'Payment void approved! The amount is back on the customer\'s balance.');
                                 } else if (this.voidPollTarget === 'item') {
                                     // Simplest way to reflect the item removal, the sale's new
                                     // total, and its updated payment status is to just refetch —
@@ -4606,6 +4772,7 @@
                                 this.showVoidRejectedModal = true;
                                 this.saleToVoid = null;
                                 this.itemToVoid = null;
+                                this.paymentToVoid = null;
                                 this.itemToExchange = null;
                                 this.exchangeProduct = null;
                                 this.exchangeItems = [];
@@ -4635,6 +4802,7 @@
                     this.currentVoidRequestId = null;
                     this.saleToVoid = null;
                     this.itemToVoid = null;
+                    this.paymentToVoid = null;
                     this.itemToExchange = null;
                     this.exchangeProduct = null;
                     this.exchangeItems = [];

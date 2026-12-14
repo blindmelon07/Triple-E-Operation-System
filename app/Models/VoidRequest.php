@@ -11,6 +11,7 @@ class VoidRequest extends Model
     protected $fillable = [
         'sale_id',
         'sale_item_id',
+        'sale_payment_id',
         'type',
         'requested_by_id',
         'cash_register_session_id',
@@ -66,6 +67,24 @@ class VoidRequest extends Model
     public function isItemExchange(): bool
     {
         return $this->type === 'exchange';
+    }
+
+    /**
+     * The Settle Invoice payment a 'payment_void' request wants undone. Loaded
+     * even once voided, so an approved request still shows what it voided.
+     */
+    public function salePayment(): BelongsTo
+    {
+        return $this->belongsTo(SalePayment::class)->withoutGlobalScope('notVoided');
+    }
+
+    /**
+     * Whether this request undoes one Settle Invoice payment, leaving the sale
+     * itself standing.
+     */
+    public function isPaymentVoid(): bool
+    {
+        return $this->type === 'payment_void';
     }
 
     public function requestedBy(): BelongsTo

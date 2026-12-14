@@ -72,6 +72,15 @@ class Sale extends Model
         return $this->hasMany(SaleItem::class);
     }
 
+    /**
+     * Payments logged after the sale was rung up (Settle Invoice, down payments,
+     * return credits). Voided ones are hidden by SalePayment's global scope.
+     */
+    public function payments(): HasMany
+    {
+        return $this->hasMany(SalePayment::class);
+    }
+
     public function customer(): BelongsTo
     {
         return $this->belongsTo(Customer::class);
