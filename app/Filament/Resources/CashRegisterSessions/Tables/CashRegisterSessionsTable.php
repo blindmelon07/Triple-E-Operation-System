@@ -4,6 +4,7 @@ namespace App\Filament\Resources\CashRegisterSessions\Tables;
 
 use App\Enums\CashRegisterStatus;
 use App\Filament\Resources\CashRegisterSessions\ClosingCorrectionActions;
+use App\Filament\Resources\CashRegisterSessions\ClosureReportAction;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\ViewAction;
 use Filament\Tables\Columns\Summarizers\Sum;
@@ -89,6 +90,7 @@ class CashRegisterSessionsTable
             ])
             ->recordActions([
                 ViewAction::make(),
+                ClosureReportAction::make(),
                 ActionGroup::make(ClosingCorrectionActions::all()),
             ])
             ->toolbarActions([]);
